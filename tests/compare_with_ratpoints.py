@@ -21,6 +21,8 @@ CASES = (
     ("+1 0 +1", 100, 20),
     ("1 " + "0 " * 99 + "1", 30, 10),
     (RECORD_CURVE, 1_000, 200),
+    # The second batch consists only of b=65537, with f(1/b)=1.
+    ("1 0 0 -1 65537", 65_537, 65_537),
 )
 
 OPTION_CASES = (

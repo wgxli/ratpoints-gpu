@@ -195,7 +195,7 @@ make test
 ```
 
 The tests compare complete CPU and GPU point sets for odd and even degrees
-through 100, intervals, denominator ranges, points at infinity, and squarefree
+through 100, intervals, multi-batch denominator ranges, points at infinity, and squarefree
 input validation.
 
 Check the published record-curve points through height $10^6$:
@@ -212,7 +212,8 @@ The repository includes Stoll's published list. Of its 321 $x$-coordinates,
 - `src/sieve.cu` contains the modular square sieve and CUDA orchestration
 - `src/sieve_plan.cpp` builds the prime pool and mask layout; CUDA blocks
   select the primes coprime to their denominator directly on the device
-- `src/point_search.cpp` batches searches and performs exact verification
+- `src/point_search.cpp` batches denominators and performs exact verification;
+  one search reuses its polynomial masks and bounded device buffers across batches
 - `src/exact_polynomial.cpp` contains exact GMP polynomial arithmetic
 - `src/command_line.cpp` parses and validates command-line arguments
 - `src/output_formatter.cpp` implements ratpoints-compatible output

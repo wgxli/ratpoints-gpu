@@ -31,9 +31,9 @@ constexpr int kMaximumPrime = 512;
 constexpr int kBlockSize = BLOCK;
 
 struct SievePlan {
-    SievePlan(long long numerator_bound, DenominatorRange range);
+    SievePlan(long long numerator_bound, int batch_capacity);
 
-    DenominatorRange denominator_range;
+    int batch_capacity;
     long long numerator_bound;
     long long word_count;
     long long mask_count = 0;

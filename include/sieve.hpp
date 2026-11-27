@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "search_types.hpp"
@@ -31,6 +32,20 @@ struct CandidateBatch {
 
 using CandidateBatchCallback =
     std::function<void(const CandidateBatch &)>;
+
+// One polynomial and numerator bound; storage is bounded by the largest batch,
+// not by the full search range. Calls on an instance are sequential.
+class PreparedSieve {
+public:
+    PreparedSieve(const Coefficients &coefficients, long long numerator_bound,
+                  int batch_capacity);
+    ~PreparedSieve();
+    SieveResult run(DenominatorRange denominators, const CandidateBatchCallback &callback);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 // The callback consumes each downloaded batch synchronously before GPU work
 // resumes, keeping modular-candidate storage bounded.

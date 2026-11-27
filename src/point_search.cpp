@@ -115,25 +115,27 @@ SearchMetrics PointSearch::run(const PointCallback &point_callback) {
         return metrics;
     }
 
-    int first = impl_->options.denominators.first;
-    while (first <= impl_->options.denominators.last) {
-        int remaining = impl_->options.denominators.last - first;
+    const auto denominators = impl_->options.denominators;
+    PreparedSieve sieve(impl_->options.coefficients, impl_->options.numerator_bound,
+                        std::min(kDenominatorBatchSize, denominators.count()));
+    int first = denominators.first;
+    while (first <= denominators.last) {
+        int remaining = denominators.last - first;
         int last = first + std::min(remaining, kDenominatorBatchSize - 1);
         DenominatorRange range{first, last};
         std::vector<PointPair> points;
-        SieveResult sieve = run_modular_sieve(
-            impl_->options.coefficients, impl_->options.numerator_bound, range,
+        SieveResult batch = sieve.run(range,
             [&](const CandidateBatch &candidates) {
                 append_verified_candidates(
                     candidates, impl_->polynomial, points);
             });
 
-        metrics.basis_ms += sieve.metrics.basis_ms;
-        metrics.sieve_ms += sieve.metrics.sieve_ms;
-        metrics.word_count = sieve.metrics.word_count;
+        metrics.basis_ms += batch.metrics.basis_ms;
+        metrics.sieve_ms += batch.metrics.sieve_ms;
+        metrics.word_count = batch.metrics.word_count;
         metrics.denominator_count += static_cast<unsigned>(range.count());
-        metrics.initial_mask_bytes += sieve.metrics.initial_mask_bytes;
-        add_checked(metrics.modular_survivors, sieve.survivor_count,
+        metrics.initial_mask_bytes += batch.metrics.initial_mask_bytes;
+        add_checked(metrics.modular_survivors, batch.survivor_count,
                     "total survivor count overflow");
 
         sort_points(points);
@@ -149,7 +151,7 @@ SearchMetrics PointSearch::run(const PointCallback &point_callback) {
                 return metrics;
             }
         }
-        if (last == impl_->options.denominators.last) {
+        if (last == denominators.last) {
             break;
         }
         first = last + 1;

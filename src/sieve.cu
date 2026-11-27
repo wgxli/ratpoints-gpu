@@ -66,11 +66,10 @@ struct DeviceWorkspace {
         : masks(plan.mask_count), affine(kMaximumPrime),
           inverses(kMaximumPrime),
           primes(plan.primes.size()), offsets(plan.mask_offsets.size()),
-          resume_words(static_cast<size_t>(plan.denominator_range.count())
+          resume_words(static_cast<size_t>(plan.batch_capacity)
                        * kWarpsPerBlock) {
         primes.upload(plan.primes);
         offsets.upload(plan.mask_offsets);
-        resume_words.clear();
     }
 
     DeviceBuffer<uint32_t> masks;
@@ -92,12 +91,12 @@ struct DeviceSurvivors {
 
 size_t initial_survivor_capacity(const SievePlan &plan) {
     long double sites = static_cast<long double>(
-        plan.denominator_range.count()) * (2.0L * plan.numerator_bound + 1.0L);
+        plan.batch_capacity) * (2.0L * plan.numerator_bound + 1.0L);
     // Approximate each fast-stage prime as halving the candidates. Dense cases
     // stream in additional launches without increasing the fixed allocation.
     long double estimate = std::ldexp(sites, -kInitialPrimeCount);
     estimate = std::max(estimate, static_cast<long double>(
-        plan.denominator_range.count()));
+        plan.batch_capacity));
     estimate = std::max(estimate,
                         static_cast<long double>(kMinimumSurvivorCapacity));
     estimate = std::min(estimate,
@@ -445,18 +444,18 @@ void configure_sieve_kernel(const SievePlan &plan) {
 }
 
 template <typename Word, SieveMode Mode>
-void launch_sieve_kernel(const SievePlan &plan, DeviceWorkspace &workspace,
+void launch_sieve_kernel(const SievePlan &plan, DenominatorRange range, DeviceWorkspace &workspace,
                          DeviceSurvivors &survivors,
                          unsigned long long capacity, Word words) {
 #ifdef SHARED_MASK_ROWS
-    sieve_kernel<Word, Mode><<<plan.denominator_range.count(), kBlockSize,
+    sieve_kernel<Word, Mode><<<range.count(), kBlockSize,
                                plan.shared_mask_bytes>>>(
 #else
-    sieve_kernel<Word, Mode><<<plan.denominator_range.count(), kBlockSize>>>(
+    sieve_kernel<Word, Mode><<<range.count(), kBlockSize>>>(
 #endif
         workspace.masks.data(), workspace.primes.data(),
         workspace.offsets.data(), words,
-        plan.numerator_bound, plan.denominator_range.first,
+        plan.numerator_bound, range.first,
         survivors.numerators.data(), survivors.denominators.data(),
         workspace.output_state.count.data(),
         workspace.output_state.output_full.data(),
@@ -464,36 +463,36 @@ void launch_sieve_kernel(const SievePlan &plan, DeviceWorkspace &workspace,
 }
 
 template <typename Word>
-void launch_sieve_mode(const SievePlan &plan, DeviceWorkspace &workspace,
+void launch_sieve_mode(const SievePlan &plan, DenominatorRange range, DeviceWorkspace &workspace,
                        DeviceSurvivors &survivors,
                        unsigned long long capacity, Word words,
                        SieveMode mode) {
     switch (mode) {
     case SieveMode::fast:
         launch_sieve_kernel<Word, SieveMode::fast>(
-            plan, workspace, survivors, capacity, words);
+            plan, range, workspace, survivors, capacity, words);
         break;
     case SieveMode::streaming_initial:
         launch_sieve_kernel<Word, SieveMode::streaming_initial>(
-            plan, workspace, survivors, capacity, words);
+            plan, range, workspace, survivors, capacity, words);
         break;
     case SieveMode::streaming_resume:
         launch_sieve_kernel<Word, SieveMode::streaming_resume>(
-            plan, workspace, survivors, capacity, words);
+            plan, range, workspace, survivors, capacity, words);
         break;
     }
 }
 
-void launch_sieve(const SievePlan &plan, DeviceWorkspace &workspace,
+void launch_sieve(const SievePlan &plan, DenominatorRange range, DeviceWorkspace &workspace,
                   DeviceSurvivors &survivors,
                   unsigned long long capacity, SieveMode mode) {
     workspace.output_state.clear();
     if (plan.word_count
         <= static_cast<long long>(UINT32_MAX) - (kBlockSize - 1)) {
-        launch_sieve_mode(plan, workspace, survivors, capacity,
+        launch_sieve_mode(plan, range, workspace, survivors, capacity,
                           static_cast<unsigned>(plan.word_count), mode);
     } else {
-        launch_sieve_mode(plan, workspace, survivors, capacity,
+        launch_sieve_mode(plan, range, workspace, survivors, capacity,
                           plan.word_count, mode);
     }
     check_cuda(cudaGetLastError(), "sieve_kernel launch");
@@ -511,28 +510,51 @@ CandidateBatch download_survivors(const DeviceSurvivors &survivors,
 
 }  // namespace
 
-SieveResult run_modular_sieve(const Coefficients &coefficients,
-                               long long numerator_bound,
-                               DenominatorRange denominators,
-                               const CandidateBatchCallback &callback) {
-    SievePlan plan(numerator_bound, denominators);
-    DeviceWorkspace workspace(plan);
-    configure_sieve_kernel(plan);
-
-    EventInterval basis_timer;
+struct PreparedSieve::Impl {
+    SievePlan plan;
+    DeviceWorkspace workspace;
+    size_t capacity;
+    DeviceSurvivors survivors;
     EventInterval sieve_timer;
-    basis_timer.start();
-    build_mask_basis(plan, workspace, coefficients);
-    basis_timer.stop();
+    float basis_ms;
 
-    size_t capacity = initial_survivor_capacity(plan);
-    DeviceSurvivors survivors(capacity);
+    Impl(const Coefficients &coefficients, long long bound, int batch_capacity)
+        : plan(bound, batch_capacity), workspace(plan),
+          capacity(initial_survivor_capacity(plan)),
+          survivors(capacity) {
+        configure_sieve_kernel(plan);
+        EventInterval timer;
+        timer.start();
+        build_mask_basis(plan, workspace, coefficients);
+        timer.stop();
+        basis_ms = timer.milliseconds();
+    }
+
+    SieveResult run(DenominatorRange denominators, const CandidateBatchCallback &callback);
+};
+
+PreparedSieve::PreparedSieve(const Coefficients &coefficients, long long bound, int batch_capacity)
+    : impl_(new Impl(coefficients, bound, batch_capacity)) {}
+
+PreparedSieve::~PreparedSieve() = default;
+
+SieveResult PreparedSieve::run(DenominatorRange denominators,
+                               const CandidateBatchCallback &callback) {
+    if (denominators.first < 1 || denominators.last < denominators.first
+        || denominators.count() > impl_->plan.batch_capacity) {
+        throw std::invalid_argument("invalid denominator batch");
+    }
+    return impl_->run(denominators, callback);
+}
+
+SieveResult PreparedSieve::Impl::run(DenominatorRange denominators,
+                                     const CandidateBatchCallback &callback) {
     float sieve_ms = 0.0f;
     unsigned long long survivor_count = 0;
     SieveMode mode = SieveMode::fast;
     while (true) {
         sieve_timer.start();
-        launch_sieve(plan, workspace, survivors, capacity, mode);
+        launch_sieve(plan, denominators, workspace, survivors, capacity, mode);
         sieve_timer.stop();
         OutputState state = workspace.output_state.download();
         sieve_ms += sieve_timer.milliseconds();
@@ -562,13 +584,24 @@ SieveResult run_modular_sieve(const Coefficients &coefficients,
     }
 
     SieveMetrics metrics;
-    metrics.basis_ms = basis_timer.milliseconds();
+    metrics.basis_ms = basis_ms;
+    basis_ms = 0.0f;  // Charge one-time setup to the first completed batch.
     metrics.sieve_ms = sieve_ms;
     metrics.word_count = static_cast<unsigned long long>(plan.word_count);
     metrics.initial_mask_bytes =
         static_cast<long double>(denominators.count()) * plan.word_count
         * kInitialPrimeCount * sizeof(uint32_t);
     return {survivor_count, metrics};
+}
+
+SieveResult run_modular_sieve(const Coefficients &coefficients,
+                              long long numerator_bound, DenominatorRange denominators,
+                              const CandidateBatchCallback &callback) {
+    if (denominators.first < 1 || denominators.last < denominators.first) {
+        throw std::invalid_argument("invalid denominator range");
+    }
+    PreparedSieve sieve(coefficients, numerator_bound, denominators.count());
+    return sieve.run(denominators, callback);
 }
 
 }  // namespace ratpoints_gpu

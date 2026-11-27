@@ -81,8 +81,8 @@ int main() {
     const auto primes = candidate_primes();
     const auto product = product_of(primes);
     check_prime_substitution(primes, product);
-    ratpoints_gpu::SieveResult result = ratpoints_gpu::run_modular_sieve(
-        {"1", product.get_str()}, kBound, {1, kLastDenominator},
+    ratpoints_gpu::PreparedSieve sieve({"1", product.get_str()}, kBound, kLastDenominator);
+    ratpoints_gpu::SieveResult result = sieve.run({1, kLastDenominator},
         [&](const ratpoints_gpu::CandidateBatch &batch) {
             if (batch.denominators.size() != batch.size()) {
                 throw std::runtime_error("invalid candidate batch size");
@@ -110,5 +110,19 @@ int main() {
                return value;
            })) {
         throw std::runtime_error("incomplete modular candidate stream");
+    }
+
+    // A smaller, non-contiguous batch must not inherit the previous batch's
+    // denominator origin, streaming cursors or output counters.
+    std::vector<int> counts(2 * kBound + 1);
+    auto next = sieve.run({7, 7}, [&](const ratpoints_gpu::CandidateBatch &batch) {
+        for (size_t i = 0; i < batch.size(); ++i) {
+            if (batch.denominators[i] != 7) throw std::runtime_error("stale denominator");
+            ++counts.at(static_cast<size_t>(kBound + batch.numerators[i]));
+        }
+    });
+    if (next.metrics.basis_ms != 0 || next.survivor_count != counts.size()
+        || !std::all_of(counts.begin(), counts.end(), [](int n) { return n == 1; })) {
+        throw std::runtime_error("incorrect reused sieve batch");
     }
 }

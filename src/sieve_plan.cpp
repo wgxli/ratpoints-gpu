@@ -47,12 +47,12 @@ std::vector<int> primes_below(int limit) {
 
 }  // namespace
 
-SievePlan::SievePlan(long long numerator_bound, DenominatorRange range)
-    : denominator_range(range),
+SievePlan::SievePlan(long long numerator_bound, int capacity)
+    : batch_capacity(capacity),
       numerator_bound(numerator_bound),
       word_count((2 * numerator_bound + 32) / 32) {
-    if (range.first < 1 || range.first > range.last) {
-        throw std::invalid_argument("invalid denominator range");
+    if (capacity < 1) {
+        throw std::invalid_argument("invalid sieve batch capacity");
     }
 
     std::vector<int> all_primes = primes_below(kMaximumPrime);
