@@ -66,12 +66,10 @@ struct DeviceWorkspace {
         : masks(plan.mask_count), affine(kMaximumPrime),
           inverses(kMaximumPrime),
           primes(plan.primes.size()), offsets(plan.mask_offsets.size()),
-          selected(plan.selected_primes.size()),
           resume_words(static_cast<size_t>(plan.denominator_range.count())
                        * kWarpsPerBlock) {
         primes.upload(plan.primes);
         offsets.upload(plan.mask_offsets);
-        selected.upload(plan.selected_primes);
         resume_words.clear();
     }
 
@@ -80,7 +78,6 @@ struct DeviceWorkspace {
     DeviceBuffer<int> inverses;
     DeviceBuffer<int> primes;
     DeviceBuffer<long long> offsets;
-    DeviceBuffer<int> selected;
     DeviceBuffer<unsigned long long> resume_words;
     DeviceOutputState output_state;
 };
@@ -217,11 +214,32 @@ enum class SieveMode {
     streaming_resume,
 };
 
+// Called by one full warp. Compact admissible primes in descending order,
+// preserving the sieve order even when the candidate pool spans several ballots.
+__device__ void select_prime_rows(int lane, int denominator, const int *primes,
+                                  const long long *offsets, int *selected_primes,
+                                  int *residues, long long *selected_offsets) {
+    constexpr int candidates = sieve_detail::kCandidatePrimeCount;
+    int base = 0;
+    for (int start = 0; start < candidates && base < kPrimeCount; start += kWarpSize) {
+        int i = candidates - 1 - start - lane;
+        int prime = i >= 0 ? primes[i] : 1;
+        int residue = denominator % prime;
+        unsigned usable = __ballot_sync(0xffffffffu, residue != 0);
+        int slot = base + __popc(usable & ((1u << lane) - 1));
+        if (residue && slot < kPrimeCount) {
+            selected_primes[slot] = prime;
+            residues[slot] = residue;
+            selected_offsets[slot] = offsets[i];
+        }
+        base += __popc(usable);
+    }
+}
+
 template <typename Word, SieveMode Mode>
 __global__ void sieve_kernel(const uint32_t *__restrict__ masks,
                              const int *__restrict__ primes,
                              const long long *__restrict__ offsets,
-                             const int *__restrict__ selected,
                              Word words, long long bound,
                              int min_denominator,
                              long long *__restrict__ output_numerators,
@@ -247,12 +265,9 @@ __global__ void sieve_kernel(const uint32_t *__restrict__ masks,
         + warp;
     int denominator = static_cast<int>(
         static_cast<long long>(blockIdx.x) + min_denominator);
-    if (threadIdx.x < kPrimeCount) {
-        int index = selected[blockIdx.x * kPrimeCount + threadIdx.x];
-        int prime = primes[index];
-        local_primes[threadIdx.x] = prime;
-        denominator_residues[threadIdx.x] = denominator % prime;
-        local_offsets[threadIdx.x] = offsets[index];
+    if (warp == 0) {
+        select_prime_rows(lane, denominator, primes, offsets, local_primes,
+                          denominator_residues, local_offsets);
     }
     __syncthreads();
 #ifdef SHARED_MASK_ROWS
@@ -440,7 +455,7 @@ void launch_sieve_kernel(const SievePlan &plan, DeviceWorkspace &workspace,
     sieve_kernel<Word, Mode><<<plan.denominator_range.count(), kBlockSize>>>(
 #endif
         workspace.masks.data(), workspace.primes.data(),
-        workspace.offsets.data(), workspace.selected.data(), words,
+        workspace.offsets.data(), words,
         plan.numerator_bound, plan.denominator_range.first,
         survivors.numerators.data(), survivors.denominators.data(),
         workspace.output_state.count.data(),

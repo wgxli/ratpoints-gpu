@@ -210,7 +210,8 @@ The repository includes Stoll's published list. Of its 321 $x$-coordinates,
 ## Source Layout
 
 - `src/sieve.cu` contains the modular square sieve and CUDA orchestration
-- `src/sieve_plan.cpp` builds prime tables and denominator-specific sieve plans
+- `src/sieve_plan.cpp` builds the prime pool and mask layout; CUDA blocks
+  select the primes coprime to their denominator directly on the device
 - `src/point_search.cpp` batches searches and performs exact verification
 - `src/exact_polynomial.cpp` contains exact GMP polynomial arithmetic
 - `src/command_line.cpp` parses and validates command-line arguments

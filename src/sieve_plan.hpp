@@ -40,7 +40,6 @@ struct SievePlan {
     size_t shared_mask_bytes = 0;
     std::vector<int> primes;
     std::vector<long long> mask_offsets;
-    std::vector<int> selected_primes;
 };
 
 long long mod_inverse(long long value, long long modulus);

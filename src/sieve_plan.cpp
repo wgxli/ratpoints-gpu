@@ -1,5 +1,6 @@
 #include "sieve_plan.hpp"
 
+#include <climits>
 #include <stdexcept>
 #include <string>
 
@@ -67,21 +68,14 @@ SievePlan::SievePlan(long long numerator_bound, DenominatorRange range)
         mask_count += static_cast<long long>(primes[i]) * primes[i];
     }
 
-    selected_primes.resize(static_cast<size_t>(range.count()) * kPrimeCount);
-    for (int denominator = range.first;
-         denominator <= range.last; ++denominator) {
-        int selected_count = 0;
-        size_t row = static_cast<size_t>(
-            denominator - range.first) * kPrimeCount;
-        for (int i = static_cast<int>(primes.size()) - 1;
-             i >= 0 && selected_count < kPrimeCount; --i) {
-            if (denominator % primes[i] != 0) {
-                selected_primes[row + selected_count++] = i;
-            }
-        }
-        if (selected_count != kPrimeCount) {
-            throw std::logic_error("insufficient denominator sieve primes");
-        }
+    // No denominator can be divisible by more than the pool's spare primes
+    // if the smallest product of (spares + 1) distinct primes exceeds it.
+    long long product = 1;
+    for (int i = 0; i <= kCandidatePrimeCount - kPrimeCount && product <= INT_MAX; ++i) {
+        product *= primes[i];
+    }
+    if (product <= INT_MAX) {
+        throw std::logic_error("candidate prime pool cannot cover all denominators");
     }
 
     for (int i = 0; i < kInitialPrimeCount; ++i) {

@@ -6,6 +6,7 @@
 #include <gmpxx.h>
 
 #include "sieve.hpp"
+#include "../src/sieve_plan.hpp"
 
 namespace {
 
@@ -20,18 +21,47 @@ bool is_prime(int value) {
     return value >= 2;
 }
 
-ratpoints_gpu::Coefficients all_surviving_polynomial() {
+std::vector<int> candidate_primes() {
     std::vector<int> primes;
     for (int value = 2; value < 512; ++value) {
         if (is_prime(value)) {
             primes.push_back(value);
         }
     }
+    return {primes.end() - ratpoints_gpu::sieve_detail::kCandidatePrimeCount, primes.end()};
+}
+
+mpz_class product_of(const std::vector<int> &primes) {
     mpz_class product = 1;
-    for (auto prime = primes.end() - 32; prime != primes.end(); ++prime) {
-        product *= *prime;
+    for (int p : primes) product *= p;
+    return product;
+}
+
+// Only the first spare prime can reject a candidate for f(x) = 1 + M*x.
+// It must be used when the largest prime divides b, but not for b = 1.
+void check_prime_substitution(const std::vector<int> &primes, const mpz_class &product) {
+    int p = primes[primes.size() - ratpoints_gpu::sieve_detail::kPrimeCount - 1];
+    mpz_class m = product / p;
+    int residue = mpz_fdiv_ui(m.get_mpz_t(), p);
+    std::vector<bool> squares(p);
+    for (int x = 0; x < p; ++x) squares[x*x % p] = true;
+    constexpr int bound = 512;
+    for (int b : {1, primes.back()}) {
+        std::vector<int> counts(2*bound + 1);
+        ratpoints_gpu::run_modular_sieve({"1", m.get_str()}, bound, {b,b},
+            [&](const ratpoints_gpu::CandidateBatch &batch) {
+                for (size_t i = 0; i < batch.size(); ++i) {
+                    if (batch.denominators[i] != b) throw std::runtime_error("wrong denominator");
+                    ++counts.at(static_cast<size_t>(bound + batch.numerators[i]));
+                }
+            });
+        for (int a = -bound; a <= bound; ++a) {
+            int value = ((b*b + b*residue*a) % p + p) % p;
+            if (counts[a + bound] != (b == 1 || squares[value])) {
+                throw std::runtime_error("incorrect denominator prime substitution");
+            }
+        }
     }
-    return {"1", product.get_str()};
 }
 
 size_t candidate_index(long long numerator, int denominator) {
@@ -48,8 +78,11 @@ int main() {
     std::vector<bool> seen(expected_count, false);
     size_t callback_count = 0;
 
+    const auto primes = candidate_primes();
+    const auto product = product_of(primes);
+    check_prime_substitution(primes, product);
     ratpoints_gpu::SieveResult result = ratpoints_gpu::run_modular_sieve(
-        all_surviving_polynomial(), kBound, {1, kLastDenominator},
+        {"1", product.get_str()}, kBound, {1, kLastDenominator},
         [&](const ratpoints_gpu::CandidateBatch &batch) {
             if (batch.denominators.size() != batch.size()) {
                 throw std::runtime_error("invalid candidate batch size");
